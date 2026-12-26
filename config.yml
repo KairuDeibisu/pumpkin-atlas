@@ -1,0 +1,28 @@
+# All spatial distances are in chunks.
+renew:
+  period-days: 30
+  warn-days: 3
+  check-interval-minutes: 10
+  exempt-statuses: [DONE]
+  auto-renew-on-modify: true
+  auto-renew-on-join: true
+
+size:
+  max-radius: 16
+
+search:
+  results-per-page: 10
+  cooldown-seconds: 2
+
+nearby:
+  default-radius: 5
+  max-radius: 25
+
+limits:
+  max-title-length: 32
+  max-description-length: 256
+  max-projects-per-player: 10
+
+scoreboard:
+  default-enabled: true
+  title: "Atlas Projects"
