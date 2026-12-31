@@ -33,12 +33,12 @@ static VIEWERS: Mutex<BTreeMap<String, Viewer>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waypoint {
-    id: u16,
-    name: String,
-    description: String,
-    dimension: String,
-    position: (i32, i32, i32),
-    colour: u32,
+    pub id: u16,
+    pub name: String,
+    pub description: String,
+    pub dimension: String,
+    pub position: (i32, i32, i32),
+    pub colour: u32,
 }
 
 /// What the mod of a player was told.

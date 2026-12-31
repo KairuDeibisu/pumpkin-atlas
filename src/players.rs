@@ -1,4 +1,5 @@
-//! Shows players on the map of those who have the mod JourneyMap, as its server side does.
+//! Shows players on the map of those who have the mod JourneyMap, as its server side does. Those with
+//! Xaero's Minimap see the same players.
 //!
 //! `journeymap:perm_req` turns on the radar for the whole world, which the mod turns off again in
 //! every new world. `journeymap:player_loc` then lists where players are, and
@@ -8,6 +9,7 @@ use crate::{
     journeymap::{self, options::Options, wire::{number, text}},
     player_id,
     state::with,
+    xaero,
 };
 use pumpkin_plugin_api::{
     Player, Server,
@@ -46,20 +48,40 @@ struct Spot {
     hidden: bool,
     underground: bool,
     place: Vec<u8>,
+    /// The same for Xaero's Minimap.
+    xaero: Vec<u8>,
+}
+
+/// Ticks since entering a world, once told.
+#[derive(Default)]
+struct Age(String, Option<u32>);
+
+impl Age {
+    /// Whether to start over, and whether to send all again.
+    fn pass(&mut self, world: &str, ticks: u32) -> (bool, bool) {
+        if self.0 != world {
+            *self = Self(world.into(), None);
+        }
+        let old = self.1;
+        let age = old.map_or(0, |age| age.wrapping_add(ticks));
+        self.1 = Some(age);
+        let start = START.iter().any(|at| old.is_none_or(|old| old < *at) && age >= *at);
+        (start, start || old.is_some_and(|old| old / REPEAT != age / REPEAT))
+    }
 }
 
 /// What the mod of a player was told.
 #[derive(Default)]
 struct View {
-    world: String,
-    /// Ticks since entering the world, once told.
-    age: Option<u32>,
+    age: Age,
     sent: BTreeMap<String, Vec<u8>>,
+    /// For Xaero's Minimap.
+    xaero: Age,
 }
 
 type Message = (&'static str, Vec<u8>);
 
-fn uuid_bytes(id: &str) -> Vec<u8> {
+pub fn uuid_bytes(id: &str) -> Vec<u8> {
     let hex: String = id.chars().filter(|c| *c != '-').collect();
     u128::from_str_radix(&hex, 16).unwrap_or_default().to_be_bytes().into()
 }
@@ -101,15 +123,7 @@ impl View {
         spots: &BTreeMap<&str, &Spot>,
         online: impl Fn(&str) -> bool,
     ) -> Vec<Message> {
-        if self.world != world {
-            self.world = world.into();
-            self.age = None;
-        }
-        let old = self.age;
-        let age = old.map_or(0, |age| age.wrapping_add(ticks));
-        self.age = Some(age);
-        let start = START.iter().any(|at| old.is_none_or(|old| old < *at) && age >= *at);
-        let all = start || old.is_some_and(|old| old / REPEAT != age / REPEAT);
+        let (start, all) = self.age.pass(world, ticks);
         let mut messages = Vec::new();
         if start && greet {
             messages.push(radar());
@@ -168,6 +182,7 @@ impl Rules {
                     && player.get_gamemode() == GameMode::Spectator
                 || self.options.flag("hideOps") && self.ops.contains(id),
             underground,
+            xaero: xaero::place(&uuid_bytes(id), player.get_position(), &dimension),
             dimension,
             place: place(
                 id,
@@ -204,7 +219,7 @@ pub fn forget(id: &str) {
 pub async fn tick(server: &Server) {
     static WAITED: AtomicU64 = AtomicU64::new(0);
     let ticks = WAITED.fetch_add(1, Ordering::Relaxed) + 1;
-    if !journeymap::anyone() {
+    if !journeymap::anyone() && !xaero::anyone() {
         return;
     }
     let rules = journeymap::rules();
@@ -219,17 +234,29 @@ pub async fn tick(server: &Server) {
         players.iter().map(|(id, player)| (id.clone(), rules.spot(player, id))).collect();
     for (id, player) in &players {
         let greet = !journeymap::connected(id);
-        if greet && !journeymap::external::has_mod(id) {
+        let journeymap = !greet || journeymap::external::has_mod(id);
+        let xaero = xaero::has_mod(id);
+        if !journeymap && !xaero {
             continue;
         }
         let Some(java) = player.as_java() else {
             continue;
         };
+        let (seen, world) = (rules.seen(id, &spots), &spots[id].world);
         let messages = {
             let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
             let view = views.entry(id.clone()).or_default();
-            let seen = rules.seen(id, &spots);
-            view.update(&spots[id].world, ticks, greet, &seen, |id| spots.contains_key(id))
+            let mut messages = Vec::new();
+            if journeymap {
+                messages = view.update(world, ticks, greet, &seen, |id| spots.contains_key(id));
+            }
+            if xaero {
+                let (start, _) = view.xaero.pass(world, ticks);
+                let seen = seen.iter().map(|(id, spot)| ((*id).into(), spot.xaero.clone()));
+                let new = xaero::update(id, start, seen.collect());
+                messages.extend(new.into_iter().map(|message| (xaero::CHANNEL, message)));
+            }
+            messages
         };
         for (channel, message) in messages {
             java.send_custom_payload(channel.into(), message).await;
@@ -247,7 +274,7 @@ mod tests {
     fn at(id: &str, world: &str, x: f64, hidden: bool) -> (String, Spot) {
         let place = place(id, 300, (x, 64.0, -2.5), -90.0, 45.0);
         let dimension = "minecraft:overworld".into();
-        (id.into(), Spot { world: world.into(), dimension, hidden, underground: false, place })
+        (id.into(), Spot { world: world.into(), dimension, hidden, underground: false, place, xaero: vec![] })
     }
     fn channels(messages: &[Message]) -> Vec<&str> {
         messages.iter().map(|(channel, _)| channel.split_once(':').unwrap().1).collect()

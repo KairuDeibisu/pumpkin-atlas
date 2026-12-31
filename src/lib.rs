@@ -3,9 +3,11 @@ mod config;
 mod journeymap;
 mod model;
 mod players;
+mod server_waypoint;
 mod sidebar;
 mod state;
 mod storage;
+mod xaero;
 
 use commands::{ADMIN, Commands, DISCOVER, MANAGE, MODERATE, SCOREBOARD, VOTE};
 use pumpkin_plugin_api::{
@@ -121,6 +123,8 @@ impl Plugin for Atlas {
             .await;
         let online = context.get_server().get_all_players();
         journeymap::resume(&online).await;
+        xaero::resume(&online).await;
+        server_waypoint::resume(&online).await;
         for p in &online {
             joined(p).await;
         }
@@ -128,6 +132,7 @@ impl Plugin for Atlas {
             scheduler::schedule_repeating_task(40, 40, |server| async move {
                 storage_tick();
                 journeymap::tick(&server).await;
+                server_waypoint::tick(&server).await;
             }),
             Ordering::Relaxed,
         );
@@ -273,6 +278,8 @@ impl EventHandler<PlayerLeaveEvent> for Leave {
             sidebar::hide(&e.player);
             let id = player_id(&e.player);
             journeymap::leave(&id);
+            xaero::forget(&id);
+            server_waypoint::forget(&id);
             players::forget(&id);
             let _ = with(|s| {
                 s.positions.remove(&id);

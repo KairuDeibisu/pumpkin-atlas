@@ -1,13 +1,13 @@
 [package]
 name = "atlas"
-version = "0.5.0"
+version = "0.6.1"
 edition = "2024"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "38f9e0486149c8a34a728c9acf4db17f45a1ae19" }
+pumpkin-plugin-api = { git = "https://github.com/Pumpkin-MC/Pumpkin", rev = "59042e11d7affe1e43de9eaeeb9a913256e00aa0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9.34"

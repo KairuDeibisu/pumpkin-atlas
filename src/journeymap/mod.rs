@@ -8,7 +8,7 @@ pub mod options;
 mod store;
 pub mod wire;
 
-use crate::{commands, player_id, players::Rules, state::with};
+use crate::{commands, player_id, players::Rules, server_waypoint, state::with, xaero};
 use hub::{About, Hub, What};
 use pumpkin_plugin_api::{
     EventHandler, Player, Server,
@@ -25,6 +25,7 @@ use std::{
     },
 };
 use store::Store;
+pub use store::fresh_id;
 
 pub const NODE: &str = "Atlas:journeymap";
 /// Only versions with waypoints on servers read this one.
@@ -204,6 +205,8 @@ impl EventHandler<PlayerRegisterChannelEvent> for Register {
             hub(|hub| hub.join(&id, &e.player.get_name()));
         } else if e.channel == external::CHANNEL {
             external::assume(&id);
+        } else if e.channel == xaero::CHANNEL {
+            xaero::assume(&id);
         }
     }
 }
@@ -214,6 +217,12 @@ impl EventHandler<PlayerCustomPayloadEvent> for Payload {
         let Ok(e) = event.get() else {
             return;
         };
+        if e.channel == xaero::CHANNEL {
+            return xaero::receive(&e.player, &e.data);
+        }
+        if e.channel.starts_with("server_waypoint:") {
+            return server_waypoint::receive(&e.player, &e.channel, &e.data).await;
+        }
         if !e.channel.starts_with("journeymap:") && e.channel != "worldinfo:world_id" {
             return;
         }

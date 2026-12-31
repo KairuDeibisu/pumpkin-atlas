@@ -609,6 +609,7 @@ fn run(
             c.permitted(c.discover)?;
             let user = c.player()?.to_owned();
             crate::journeymap::resend(&user);
+            crate::server_waypoint::resend(&user);
             let preference = s.players.entry(user).or_default();
             let value = match args {
                 [] => preference.waypoints_enabled == Some(false),
@@ -619,7 +620,7 @@ fn run(
             preference.waypoints_enabled = Some(value);
             s.player_changed();
             Ok(Outcome::line(if value {
-                "Project waypoints enabled. They appear on the map of the JourneyMap mod."
+                "Project waypoints enabled. They appear in JourneyMap, and in Xaero's Minimap with the Server Waypoint mod."
             } else {
                 "Project waypoints disabled."
             }))
@@ -636,9 +637,9 @@ fn run(
             preference.location_shown = Some(value);
             s.player_changed();
             Ok(Outcome::line(if value {
-                "Your location is shown to players with the JourneyMap mod."
+                "Your location is shown to players with JourneyMap or Xaero's Minimap."
             } else {
-                "Your location is hidden from the JourneyMap mod."
+                "Your location is hidden from JourneyMap and Xaero's Minimap."
             }))
         }
         "info" | "center" => {
@@ -1180,7 +1181,7 @@ fn help(c: &Caller) -> Vec<String> {
     let mut lines = vec![
         "/project help [page] · Aliases: /proj, /p".into(),
         "/project tutorial [page] · Learn how Atlas works".into(),
-        "/project location [on|off] · show yourself in the JourneyMap mod".into(),
+        "/project location [on|off] · show yourself in JourneyMap and Xaero's Minimap".into(),
     ];
     if c.discover {
         lines.extend(
@@ -1190,7 +1191,7 @@ fn help(c: &Caller) -> Vec<String> {
                 "/project search <text> [-t] [-p player] [-s status] [-w world] [-n] [--page n]",
                 "/project nearby [radius] [page] · /project here [page]",
                 "/project dashboard [page] · ranked by votes",
-                "/project waypoints [on|off] · show projects in the JourneyMap mod",
+                "/project waypoints [on|off] · show projects in JourneyMap and Xaero's Minimap",
             ]
             .map(str::to_owned),
         );
