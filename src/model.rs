@@ -102,6 +102,23 @@ impl Region {
             center(self.min.1, self.max.1),
         )
     }
+    /// The same size around another chunk. With an even size the middle is at the edge of it.
+    pub fn recenter(&self, world: String, name: String, at: Chunk) -> Result<Self, String> {
+        let (width, length) = self.dimensions();
+        let side = |at: i32, size: u64| {
+            let size = size as i64;
+            let min = i64::from(at) - (size - 1) / 2;
+            Ok::<_, String>((checked(min)?, checked(min + size - 1)?))
+        };
+        let (x, z) = (side(at.0, width)?, side(at.1, length)?);
+        Ok(Self {
+            world,
+            name,
+            origin: at,
+            min: (x.0, z.0),
+            max: (x.1, z.1),
+        })
+    }
     pub fn expand_radius(&self, radius: u32, cap: i64) -> Result<Self, String> {
         let radius = i64::from(radius);
         if radius == 0 || radius > cap {
@@ -244,6 +261,9 @@ pub struct Project {
     pub renew_by: Option<u64>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub voters: BTreeSet<String>,
+    /// Always listed first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 impl Project {
     pub fn new(owner: String, name: String, title: String, now: u64, cfg: &Config) -> Self {
@@ -268,6 +288,7 @@ impl Project {
             renewed: now,
             renew_by: None,
             voters: BTreeSet::new(),
+            pinned: false,
         };
         p.set_deadline(now, cfg);
         p

@@ -1,12 +1,13 @@
 use crate::{
     commands::{SCOREBOARD, clean},
     location,
-    model::Region,
+    model::{Region, Status},
     player_id,
     state::{Location, with},
 };
 use pumpkin_plugin_api::{
     Player, Server,
+    common::NamedColor,
     scoreboard::{BedrockDisplaySlot, BedrockSortOrder, DisplaySlot, NumberFormat, RenderType},
     text::TextComponent,
 };
@@ -34,25 +35,30 @@ fn truncate(s: &str, units: usize) -> String {
         })
         .collect()
 }
-pub fn entries(mut titles: Vec<(u16, String)>) -> Vec<String> {
-    titles.sort_by_cached_key(|(id, title)| (title.to_lowercase(), *id));
-    let excess = titles.len().saturating_sub(LIMIT - 1);
-    let take = if titles.len() > LIMIT {
-        LIMIT - 1
-    } else {
-        LIMIT
-    };
-    let mut names: Vec<String> = titles
-        .into_iter()
-        .take(take)
-        .map(|(_, s)| clean(&s).replace('\u{200b}', ""))
-        .collect();
-    if excess > 1 {
-        names.push(format!("+{excess} more"));
+/// Aqua, gold, green and dark gray. Codes work on Java and Bedrock.
+fn color(status: Status) -> &'static str {
+    match status {
+        Status::Planned => "§b",
+        Status::Building => "§6",
+        Status::Done => "§a",
+        Status::Abandoned => "§8",
     }
-    let mut output: Vec<String> = vec![];
-    for name in names {
-        let base = truncate(&name, WIDTH);
+}
+/// Pinned projects, then the others, by title in the color of their status, with an empty line above
+/// and below. The scoreboard tells lines apart by their text.
+pub fn entries(mut projects: Vec<(u16, String, Status, bool)>) -> Vec<String> {
+    if projects.is_empty() {
+        return Vec::new();
+    }
+    projects.sort_by_cached_key(|(id, title, _, pinned)| (!pinned, title.to_lowercase(), *id));
+    let room = LIMIT - 2;
+    let take = if projects.len() > room { room - 1 } else { room };
+    let excess = projects.len().saturating_sub(take);
+    // Titles have no formatting codes, so these can't be the same as one.
+    let mut output = vec!["§r".to_owned()];
+    for (_, title, status, _) in projects.into_iter().take(take) {
+        let title = clean(&title).replace('\u{200b}', "");
+        let base = truncate(&format!("{}{title}", color(status)), WIDTH);
         let mut unique = base.clone();
         let mut suffix = 0;
         while output.contains(&unique) {
@@ -65,7 +71,14 @@ pub fn entries(mut titles: Vec<(u16, String)>) -> Vec<String> {
         }
         output.push(unique);
     }
+    if excess > 0 {
+        output.push(format!("§7+{excess} more"));
+    }
+    output.push("§r§r".into());
     output
+}
+fn heading(title: &str) -> TextComponent {
+    TextComponent::text(&clean(title)).color_named(NamedColor::Gold).bold(true)
 }
 
 pub async fn refresh_all(server: &Server) {
@@ -117,7 +130,10 @@ pub fn refresh_at(p: &Player, pos: Location, force: bool) {
             s.projects
                 .nearby(&pos.world, pos.chunk, 0)
                 .into_iter()
-                .map(|(_, id)| (id, s.projects.rows[&id].title.clone()))
+                .map(|(_, id)| {
+                    let project = &s.projects.rows[&id];
+                    (id, project.title.clone(), project.status, project.pinned)
+                })
                 .collect()
         } else {
             Vec::new()
@@ -147,7 +163,7 @@ pub fn refresh_at(p: &Player, pos: Location, force: bool) {
                     if previous.title != title {
                         board.update_objective(
                             OBJECTIVE,
-                            TextComponent::text(&clean(&title)),
+                            heading(&title),
                             RenderType::Integer,
                             Some(NumberFormat::Blank),
                         );
@@ -180,7 +196,7 @@ pub fn refresh_at(p: &Player, pos: Location, force: bool) {
                 }
                 board.add_objective(
                     OBJECTIVE,
-                    TextComponent::text(&clean(&title)),
+                    heading(&title),
                     RenderType::Integer,
                     Some(NumberFormat::Blank),
                 );
@@ -206,10 +222,10 @@ pub fn refresh_at(p: &Player, pos: Location, force: bool) {
             None
         } else {
             if old.is_none() || !board.has_objective(OBJECTIVE) {
-                board.add_objective(OBJECTIVE, &clean(&title), BedrockSortOrder::Descending);
+                board.add_objective(OBJECTIVE, &format!("§6§l{}", clean(&title)), BedrockSortOrder::Descending);
                 board.set_display_slot(BedrockDisplaySlot::Sidebar, OBJECTIVE);
             } else if old.as_ref().is_some_and(|v| v.title != title) {
-                board.update_objective(OBJECTIVE, &clean(&title), BedrockSortOrder::Descending);
+                board.update_objective(OBJECTIVE, &format!("§6§l{}", clean(&title)), BedrockSortOrder::Descending);
             }
             if let Some(old) = &old {
                 for line in &old.entries {

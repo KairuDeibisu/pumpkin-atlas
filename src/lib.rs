@@ -1,6 +1,8 @@
 mod commands;
 mod config;
+mod direction;
 mod journeymap;
+mod menu;
 mod model;
 mod players;
 mod server_waypoint;
@@ -107,6 +109,9 @@ impl Plugin for Atlas {
         context.register_event_handler(Move, EventPriority::Lowest, false);
         context.register_event_handler(Teleport, EventPriority::Lowest, false);
         context.register_event_handler(WorldChange, EventPriority::Lowest, false);
+        context.register_event_handler(menu::Click, EventPriority::Normal, true);
+        context.register_event_handler(menu::Drag, EventPriority::Normal, true);
+        context.register_event_handler(menu::Close, EventPriority::Normal, false);
         context.register_event_handler(journeymap::Register, EventPriority::Lowest, false);
         context.register_event_handler(journeymap::Payload, EventPriority::Lowest, false);
         context.register_event_handler(journeymap::Death, EventPriority::Lowest, false);
@@ -139,6 +144,7 @@ impl Plugin for Atlas {
         PLAYERS_TASK.store(
             scheduler::schedule_repeating_task(1, 1, |server| async move {
                 players::tick(&server).await;
+                direction::tick(&server);
             }),
             Ordering::Relaxed,
         );
@@ -151,17 +157,22 @@ impl Plugin for Atlas {
             Ordering::Relaxed,
         );
         EXPIRY_TASK.store(
-            scheduler::schedule_repeating_task(1200, 1200, |_| async {
+            scheduler::schedule_repeating_task(1200, 1200, |server| async move {
                 let time = now();
-                let _ = with(|s| {
+                let checked = with(|s| {
                     if time.saturating_sub(s.last_check) >= s.config.interval {
                         s.last_check = time;
                         s.expire(time);
                         s.confirmations.retain(|_, until| *until > time);
                         s.cooldowns.retain(|_, until| *until > time);
+                        return Ok(true);
                     }
-                    Ok(())
+                    Ok(false)
                 });
+                // Projects may have expired where players stand.
+                if checked.unwrap_or(false) {
+                    sidebar::refresh_all(&server).await;
+                }
             }),
             Ordering::Relaxed,
         );
@@ -174,6 +185,7 @@ impl Plugin for Atlas {
                 scheduler::cancel_task(id);
             }
         }
+        menu::close_all(&context.get_server()).await;
         for p in context.get_server().get_all_players() {
             sidebar::hide(&p);
         }
@@ -281,6 +293,7 @@ impl EventHandler<PlayerLeaveEvent> for Leave {
             xaero::forget(&id);
             server_waypoint::forget(&id);
             players::forget(&id);
+            menu::forget(&id);
             let _ = with(|s| {
                 s.positions.remove(&id);
                 s.confirmations.retain(|(owner, _), _| owner != &id);

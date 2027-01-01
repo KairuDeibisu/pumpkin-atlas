@@ -18,6 +18,8 @@ pub struct State {
     pub positions: HashMap<String, Location>,
     pub confirmations: HashMap<(String, u16), u64>,
     pub cooldowns: HashMap<String, u64>,
+    /// The project that an arrow shows to a player.
+    pub directions: HashMap<String, u16>,
     pub disks: Disk,
     pub last_check: u64,
     dirty_projects: bool,
@@ -49,6 +51,7 @@ impl State {
             positions: HashMap::new(),
             confirmations: HashMap::new(),
             cooldowns: HashMap::new(),
+            directions: HashMap::new(),
             disks,
             last_check: time,
             dirty_projects: dirty,

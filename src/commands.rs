@@ -1,5 +1,6 @@
 use crate::{
     config::Config,
+    menu::{self, Listing},
     model::{self, Facing, Project, Region, Status, format_id, id},
     sidebar,
     state::{Location, State, with},
@@ -22,7 +23,9 @@ pub const MANAGE: &str = "Atlas:manage";
 pub const ADMIN: &str = "Atlas:admin";
 pub const MODERATE: &str = "Atlas:moderate";
 /// What `/project admin` can do to the projects of others.
-const MODERATED: [&str; 6] = ["modify", "delete", "renew", "place", "expand", "shrink"];
+const MODERATED: [&str; 9] = [
+    "modify", "delete", "renew", "place", "recenter", "expand", "shrink", "pin", "unpin",
+];
 pub const VOTE: &str = "Atlas:vote";
 pub const SCOREBOARD: &str = "Atlas:scoreboard";
 pub const CONFIRM_MS: u64 = 30_000;
@@ -154,6 +157,14 @@ impl CommandHandler for Commands {
         };
         let (parts, quoted) = lex(&raw).map_err(error)?;
         let caller = Caller::new(&sender, &server).await;
+        let verb = parts.first().map(|p| p.to_ascii_lowercase()).unwrap_or_default();
+        if matches!(verb.as_str(), "list" | "dashboard")
+            && let Some(player) = sender.as_player().filter(|p| p.as_java().is_some())
+        {
+            let list = with(|s| listing(s, &caller, &verb, &parts[1..])).map_err(error)?;
+            menu::open(&player, list).await;
+            return Ok(1);
+        }
         let entropy = if parts
             .first()
             .is_some_and(|p| p.eq_ignore_ascii_case("start"))
@@ -398,7 +409,7 @@ fn run(
                 vec![],
             ))
         }
-        "place" | "expand" | "shrink" => {
+        "place" | "recenter" | "expand" | "shrink" => {
             c.permitted(c.manage)?;
             let loc = c.position()?;
             let size_arg = match verb.as_str() {
@@ -407,7 +418,7 @@ fn run(
                 _ => "",
             };
             let (key, amount) = match (verb.as_str(), args) {
-                ("place", [key]) => (key, None),
+                ("place" | "recenter", [key]) => (key, None),
                 ("expand" | "shrink", [key, n]) => (
                     key,
                     Some(
@@ -444,6 +455,11 @@ fn run(
                 } else {
                     r.shrink(c.facing, amount, s.config.max_radius)?
                 }
+            } else if verb == "recenter" {
+                let r = old
+                    .as_ref()
+                    .ok_or("Place the project before recentering it.")?;
+                r.recenter(loc.world.clone(), loc.name.clone(), loc.chunk)?
             } else if let Some(r) = old.as_ref() {
                 r.relocate(loc.world.clone(), loc.name.clone(), loc.chunk)?
             } else {
@@ -453,7 +469,12 @@ fn run(
             p.place(next.clone());
             p.touch(time, &s.config);
             let (w, l) = next.dimensions();
-            let msg = format!("Project {} is now {w}×{l} chunks.", format_id(id));
+            let msg = if verb == "recenter" {
+                let (x, z) = next.center_blocks();
+                format!("Project {} is now centered at X {x}, Z {z}.", format_id(id))
+            } else {
+                format!("Project {} is now {w}×{l} chunks.", format_id(id))
+            };
             let mut out = replace(s, id, p, msg, old.into_iter().chain([next]).collect());
             if outside {
                 out.lines
@@ -488,7 +509,10 @@ fn run(
                     p.description = checked_text(&value, s.config.desc_limit, true)?;
                     p.touch(time, &s.config);
                 }
-                "status" => p.set_status(Status::parse(&value)?, time, &s.config),
+                "status" => {
+                    p.set_status(Status::parse(&value)?, time, &s.config);
+                    affected.extend(p.region());
+                }
                 _ => return Err("Choose title, desc, or status.".into()),
             }
             Ok(replace(
@@ -514,12 +538,13 @@ fn run(
             c.owner(p)?;
             let mut p = p.clone();
             p.renew(time, &s.config)?;
+            let affected = p.region().into_iter().collect();
             Ok(replace(
                 s,
                 id,
                 p,
                 format!("Renewed project {}.", format_id(id)),
-                vec![],
+                affected,
             ))
         }
         "delete" => {
@@ -605,6 +630,51 @@ fn run(
                 })
             })
         }
+        "pin" | "unpin" => {
+            if !c.acting {
+                return Err(format!("Usage: /project admin {verb} <id>"));
+            }
+            let [key] = args else {
+                return Err(format!("Usage: /project {verb} <id>"));
+            };
+            let (id, p) = row(s, key)?;
+            let pin = verb == "pin";
+            let name = format!("{} [{}]", clean(&p.title), format_id(id));
+            if p.pinned == pin {
+                let state = if pin { "already" } else { "not" };
+                return Ok(Outcome::line(format!("{name} is {state} pinned.")));
+            }
+            let mut p = p.clone();
+            p.pinned = pin;
+            let affected = p.region().into_iter().collect();
+            let done = if pin { "Pinned" } else { "Unpinned" };
+            Ok(replace(s, id, p, format!("{done} {name}."), affected))
+        }
+        "direction" => {
+            c.permitted(c.discover)?;
+            let user = c.player()?.to_owned();
+            match args {
+                [word, key] if word.eq_ignore_ascii_case("set") => {
+                    let (id, p) = row(s, key)?;
+                    p.region().ok_or("This project is not placed.")?;
+                    let line = format!(
+                        "Direction set to {} [{}]. Stop with /project direction clear.",
+                        clean(&p.title),
+                        format_id(id)
+                    );
+                    s.directions.insert(user, id);
+                    Ok(Outcome::line(line))
+                }
+                [word] if word.eq_ignore_ascii_case("clear") => {
+                    Ok(Outcome::line(if s.directions.remove(&user).is_some() {
+                        "Direction cleared."
+                    } else {
+                        "You have no direction set."
+                    }))
+                }
+                _ => Err("Usage: /project direction set <id> · /project direction clear".into()),
+            }
+        }
         "waypoints" => {
             c.permitted(c.discover)?;
             let user = c.player()?.to_owned();
@@ -676,32 +746,9 @@ fn run(
             }
             Ok(Outcome::lines(info(s, c, id, p, time, full)))
         }
-        "list" => {
-            c.permitted(c.discover)?;
-            let (owner, page) = match args {
-                [] => (c.player()?.to_owned(), 1),
-                [arg] if arg.bytes().all(|b| b.is_ascii_digit()) && !arg.is_empty() => {
-                    (c.player()?.to_owned(), positive(arg)?)
-                }
-                [owner] => (owner_lookup(s, owner)?, 1),
-                [owner, p] => (owner_lookup(s, owner)?, positive(p)?),
-                _ => return Err("Usage: /project list [player] [page]".into()),
-            };
-            let ids = s
-                .projects
-                .owners
-                .get(&owner)
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect::<Vec<_>>();
-            Ok(results(
-                s,
-                ids,
-                page,
-                &format!("Projects by {}", owner_name(s, &owner, None)),
-                result_row,
-            ))
+        "list" | "dashboard" => {
+            let list = listing(s, c, &verb, args)?;
+            Ok(results(s, list.ids, list.page, &list.title, result_row))
         }
         "nearby" | "here" => {
             c.permitted(c.discover)?;
@@ -764,23 +811,55 @@ fn run(
             }
             Ok(result)
         }
-        "dashboard" => {
-            c.permitted(c.discover)?;
-            let page = page_arg(args, "/project dashboard [page]")?;
-            let mut ids = s.projects.rows.keys().copied().collect::<Vec<_>>();
-            ids.sort_unstable_by_key(|id| {
-                (std::cmp::Reverse(s.projects.rows[id].voters.len()), *id)
-            });
-            Ok(results(
-                s,
-                ids,
-                page,
-                "Atlas dashboard · most votes",
-                result_row,
-            ))
-        }
         _ => Err("Unknown command. Use /project help.".into()),
     }
+}
+
+/// Most votes first.
+fn votes_order(s: &State, id: u16) -> (std::cmp::Reverse<usize>, u16) {
+    (std::cmp::Reverse(s.projects.rows[&id].voters.len()), id)
+}
+/// The place by votes, from 1. Pinning a project doesn't change it.
+pub fn rank(s: &State, id: u16) -> usize {
+    let own = votes_order(s, id);
+    1 + s.projects.rows.keys().filter(|other| votes_order(s, **other) < own).count()
+}
+/// Otherwise keeps the order.
+fn pinned_first(s: &State, ids: &mut [u16]) {
+    ids.sort_by_key(|id| !s.projects.rows[id].pinned);
+}
+/// The projects that `list` or `dashboard` shows.
+fn listing(s: &State, c: &Caller, verb: &str, args: &[String]) -> Result<Listing, String> {
+    c.permitted(c.discover)?;
+    if verb == "dashboard" {
+        let page = page_arg(args, "/project dashboard [page]")?;
+        let mut ids = s.projects.rows.keys().copied().collect::<Vec<_>>();
+        ids.sort_unstable_by_key(|id| votes_order(s, *id));
+        pinned_first(s, &mut ids);
+        return Ok(Listing {
+            title: "Atlas dashboard · most votes".into(),
+            ids,
+            page,
+            ranked: true,
+        });
+    }
+    let (owner, page) = match args {
+        [] => (c.player()?.to_owned(), 1),
+        [arg] if arg.bytes().all(|b| b.is_ascii_digit()) && !arg.is_empty() => {
+            (c.player()?.to_owned(), positive(arg)?)
+        }
+        [owner] => (owner_lookup(s, owner)?, 1),
+        [owner, p] => (owner_lookup(s, owner)?, positive(p)?),
+        _ => return Err("Usage: /project list [player] [page]".into()),
+    };
+    let mut ids: Vec<_> = s.projects.owners.get(&owner).into_iter().flatten().copied().collect();
+    pinned_first(s, &mut ids);
+    Ok(Listing {
+        title: format!("Projects by {}", owner_name(s, &owner, None)),
+        ids,
+        page,
+        ranked: false,
+    })
 }
 
 pub fn owner_name(s: &State, owner: &str, p: Option<&Project>) -> String {
@@ -825,12 +904,13 @@ fn owner_lookup(s: &State, input: &str) -> Result<String, String> {
 }
 fn result_row(s: &State, id: u16, p: &Project) -> String {
     format!(
-        "{} · {} · {} · {} · {} votes",
+        "{} · {} · {} · {} · {} votes{}",
         format_id(id),
         clean(&p.title),
         owner_name(s, &p.owner_uuid, Some(p)),
         p.status.name(),
-        p.voters.len()
+        p.voters.len(),
+        if p.pinned { " · Pinned" } else { "" }
     )
 }
 fn search_row(_: &State, id: u16, p: &Project) -> String {
@@ -843,11 +923,12 @@ fn search_row(_: &State, id: u16, p: &Project) -> String {
 }
 fn results(
     s: &State,
-    ids: Vec<u16>,
+    mut ids: Vec<u16>,
     page: usize,
     title: &str,
     render: fn(&State, u16, &Project) -> String,
 ) -> Outcome {
+    pinned_first(s, &mut ids);
     let total = ids.len();
     let pages = total.div_ceil(s.config.per_page).max(1);
     if page > pages {
@@ -1191,6 +1272,7 @@ fn help(c: &Caller) -> Vec<String> {
                 "/project search <text> [-t] [-p player] [-s status] [-w world] [-n] [--page n]",
                 "/project nearby [radius] [page] · /project here [page]",
                 "/project dashboard [page] · ranked by votes",
+                "/project direction set <id> · /project direction clear · arrow to a project",
                 "/project waypoints [on|off] · show projects in JourneyMap and Xaero's Minimap",
             ]
             .map(str::to_owned),
@@ -1200,6 +1282,7 @@ fn help(c: &Caller) -> Vec<String> {
         lines.extend(
             [
                 "/project start <title> · /project place <id> (Atlas:manage)",
+                "/project recenter <id> · move the center to where you stand",
                 "/project expand <id> <radius> · grow a square around the origin",
                 "/project shrink <id> <chunks> · shrink the boundary you face",
                 "/project modify title|desc|status <id> <value>",
@@ -1219,7 +1302,8 @@ fn help(c: &Caller) -> Vec<String> {
             [
                 "/project admin modify title|desc|status <id> <value> (Atlas:moderate)",
                 "/project admin delete <id> [confirm] · projects of others",
-                "/project admin renew|place <id> · /project admin expand|shrink <id> <n>",
+                "/project admin pin|unpin <id> · keep a project at the top of every list",
+                "/project admin renew|place|recenter <id> · /project admin expand|shrink <id> <n>",
             ]
             .map(str::to_owned),
         );
@@ -1306,6 +1390,10 @@ fn suggest(s: &State, c: &Caller, words: &[String]) -> Vec<String> {
             .map(|(id, _)| format_id(*id))
             .collect()
     };
+    let placed = || {
+        let rows = s.projects.rows.iter().filter(|(_, p)| p.placed);
+        rows.map(|(&id, _)| format_id(id)).collect::<Vec<_>>()
+    };
     let Some(verb) = words.first().map(|v| v.to_ascii_lowercase()) else {
         let mut options = to_vec(&["help", "tutorial"]);
         if c.uuid.is_some() {
@@ -1315,12 +1403,12 @@ fn suggest(s: &State, c: &Caller, words: &[String]) -> Vec<String> {
             options.extend(to_vec(&["info", "center", "list", "search", "dashboard"]));
         }
         if c.discover && c.uuid.is_some() {
-            options.extend(to_vec(&["nearby", "here", "waypoints"]));
+            options.extend(to_vec(&["nearby", "here", "waypoints", "direction"]));
         }
         if c.manage {
             options.extend(to_vec(&["renew", "delete", "modify"]));
             if c.uuid.is_some() {
-                options.extend(to_vec(&["start", "place", "expand", "shrink"]));
+                options.extend(to_vec(&["start", "place", "recenter", "expand", "shrink"]));
             }
         }
         if c.vote && c.uuid.is_some() {
@@ -1365,7 +1453,12 @@ fn suggest(s: &State, c: &Caller, words: &[String]) -> Vec<String> {
         {
             to_vec(&Status::VALUES)
         }
-        ("place" | "expand" | "shrink", 1) if c.manage && c.uuid.is_some() => ids(true),
+        ("place" | "recenter" | "expand" | "shrink", 1) if c.manage && c.uuid.is_some() => ids(true),
+        ("pin" | "unpin", 1) if c.acting => {
+            let rows = s.projects.rows.iter();
+            let may = rows.filter(|(_, p)| p.pinned == (verb == "unpin"));
+            may.map(|(id, _)| format_id(*id)).collect()
+        }
         ("delete", 1) if c.manage => {
             let rows = s.projects.rows.iter();
             let may = rows.filter(|(_, p)| c.owns(p) || p.expired());
@@ -1392,13 +1485,13 @@ fn suggest(s: &State, c: &Caller, words: &[String]) -> Vec<String> {
         }
         ("info", 1) if c.discover => ids(false),
         ("info", 2) if c.discover => to_vec(&["full"]),
-        ("center", 1) if c.discover => s
-            .projects
-            .rows
-            .iter()
-            .filter(|(_, p)| p.placed)
-            .map(|(&id, _)| format_id(id))
-            .collect(),
+        ("center", 1) if c.discover => placed(),
+        ("direction", 1) if c.discover && c.uuid.is_some() => to_vec(&["set", "clear"]),
+        ("direction", 2)
+            if c.discover && c.uuid.is_some() && words[1].eq_ignore_ascii_case("set") =>
+        {
+            placed()
+        }
         ("vote" | "unvote", 1) if c.vote && c.uuid.is_some() => ids(false),
         ("list", 1) if c.discover => names(),
         ("scoreboard", 1) if c.scoreboard && c.uuid.is_some() => to_vec(&["on", "off"]),
@@ -1722,6 +1815,17 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn recentering_keeps_the_size() {
+        let at = |chunk| {
+            let region = Region { min: (0, 0), max: (4, 1), ..Region::single("a".into(), "a".into(), (1, 1)) };
+            region.recenter("b".into(), "b".into(), chunk).unwrap()
+        };
+        let moved = at((-10, 20));
+        assert_eq!((moved.min, moved.max, moved.origin), ((-12, 20), (-8, 21), (-10, 20)));
+        assert_eq!((moved.world.as_str(), moved.dimensions()), ("b", (5, 2)));
+        assert_eq!(at((0, 0)).center_blocks().0, 8);
+    }
     #[test]
     fn tutorial_walks_through_available_features_one_page_at_a_time() {
         let tmp = Temp::new();

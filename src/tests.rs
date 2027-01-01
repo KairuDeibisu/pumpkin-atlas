@@ -223,9 +223,19 @@ fn quotes_and_scoreboard_duplicates_overflow_are_preserved() {
         ]
     );
     assert!(tokenize("search \"not closed").is_err());
-    let rows = sidebar::entries((0..18).map(|id| (id, "🚂".repeat(25))).collect());
+    let projects = |count| (0..count).map(|id| (id, "🚂".repeat(25), model::Status::Done, false)).collect();
+    let rows = sidebar::entries(projects(18));
     assert_eq!(rows.len(), 15);
-    assert_eq!(rows.last().unwrap(), "+4 more");
-    assert!(rows.iter().all(|n| n.encode_utf16().count() <= 40));
+    assert_eq!(rows[13], "§7+6 more");
+    assert!(rows[1..13].iter().all(|row| row.starts_with("§a🚂")));
+    assert!(rows.iter().all(|row| row.encode_utf16().count() <= 40));
     assert_eq!(rows.iter().collect::<BTreeSet<_>>().len(), 15);
+    assert_eq!(sidebar::entries(projects(13)).len(), 15);
+    assert_eq!(sidebar::entries(projects(1)).len(), 3);
+    assert!(sidebar::entries(vec![]).is_empty());
+    let status = |status| sidebar::entries(vec![(0, "Tower".into(), status, false)])[1].clone();
+    assert_eq!(
+        [model::Status::Planned, model::Status::Building, model::Status::Done, model::Status::Abandoned].map(status),
+        ["§bTower", "§6Tower", "§aTower", "§8Tower"]
+    );
 }
